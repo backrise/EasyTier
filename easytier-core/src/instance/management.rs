@@ -59,6 +59,34 @@ where
         self.running_listeners.running_listeners()
     }
 
+    /// Virtual services hosted by this node, with their bound virtual address.
+    #[cfg(feature = "internal-service")]
+    pub fn internal_service_listeners(
+        &self,
+    ) -> Vec<crate::gateway::internal_service::InternalServiceListenerSnapshot> {
+        self.internal_service
+            .as_ref()
+            .map(|host| host.listeners())
+            .unwrap_or_default()
+    }
+
+    /// Registers one Internal Service on a virtual port.
+    ///
+    /// Only services already installed in the registry at construction time
+    /// are bound; registration is therefore restricted to a stopped instance.
+    #[cfg(feature = "internal-service")]
+    pub fn register_internal_service(
+        &self,
+        port: u16,
+        service: Arc<dyn crate::gateway::internal_service::InternalService<H>>,
+    ) -> anyhow::Result<()> {
+        self.internal_service
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("this instance has no internal service registry"))?
+            .registry()
+            .register(port, service)
+    }
+
     pub fn peer_id(&self) -> crate::config::PeerId {
         self.peer_manager.my_peer_id()
     }

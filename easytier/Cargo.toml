@@ -26,6 +26,15 @@ name = "easytier-cli"
 path = "src/easytier-cli.rs"
 required-features = ["management", "cli"]
 
+# A standalone SSH server for one EasyTier node. It embeds the node itself
+# (`easytier-core` + virtual network + Magic DNS + Internal Service registry),
+# so the resulting file is a single executable that can be pushed to a device
+# and started without a service manager.
+[[bin]]
+name = "easytier-sshd"
+path = "src/easytier-sshd.rs"
+required-features = ["sshd"]
+
 [lib]
 name = "easytier"
 path = "src/lib.rs"
@@ -185,6 +194,18 @@ boringtun = { version = "0.7.1", optional = true }
 # Share the workspace HMAC/SHA2 digest generation for WireGuard key derivation.
 hkdf = { version = "0.12.4", optional = true }
 sha2 = { workspace = true, optional = true }
+
+# for the embedded SSH Internal Service. `ring` is chosen over the default
+# `aws-lc-rs` so the Android binary does not need a C toolchain for its crypto
+# backend. `rsa` is enabled because clients commonly still offer only an RSA
+# key; the host key itself is Ed25519.
+russh = { version = "0.54.5", default-features = false, features = [
+    "ring",
+    "rsa",
+], optional = true }
+russh-sftp = { version = "2.4.0", optional = true }
+portable-pty = { version = "0.9.0", optional = true }
+subtle = { version = "2.6", optional = true }
 
 # for cli
 tabled = { version = "0.22", optional = true }
@@ -394,6 +415,20 @@ websocket = [
 smoltcp = ["easytier-core/proxy-smoltcp-stack"]
 icmp-proxy = ["easytier-core/proxy-packet"]
 socks5 = ["smoltcp"]
+# The embedded SSH server, exposed as a generic Internal Service. Kept out of
+# the default feature set because it is a large dependency tree that only a
+# dedicated `easytier-sshd` deployment needs.
+sshd = [
+    "internal-service",
+    "logging",
+    "ring-crypto",
+    "dep:russh",
+    "dep:russh-sftp",
+    "dep:portable-pty",
+    "dep:subtle",
+    "dep:sha2",
+]
+internal-service = ["smoltcp", "easytier-core/internal-service"]
 ffi-dataplane = ["socks5"]
 jemalloc = ["dep:jemallocator"]
 jemalloc-prof = [

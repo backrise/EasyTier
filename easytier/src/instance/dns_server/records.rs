@@ -9,6 +9,7 @@ use hickory_proto::rr::{LowerName, Name, RData, Record, RecordSet, RecordType, R
 use hickory_server::{authority::ZoneType, store::in_memory::InMemoryAuthority};
 
 use super::config::{RecordBuilder, RecordType as ConfigRecordType};
+use super::internal_service_zone;
 
 pub(super) fn default_soa(origin: &LowerName) -> anyhow::Result<Record> {
     let soa = SOA::new(
@@ -94,34 +95,42 @@ pub(super) fn build_authorities(
             let Some(address) = route.ipv4_addr else {
                 continue;
             };
-            let record = RecordBuilder::default()
-                .rr_type(ConfigRecordType::A)
-                .name(format!("{}.{}", route.hostname, origin))
-                .value(address.to_string())
-                .ttl(Duration::from_secs(1))
-                .build()?;
-            let mut record: Record = match (&record).try_into() {
-                Ok(record) => record,
-                Err(error) => {
-                    tracing::warn!(?error, "invalid DNS node name");
-                    continue;
+            // A node answers both for its plain name and for its Internal
+            // Service namespace; both resolve to the same virtual address.
+            let origin_name = origin.to_string();
+            for name in [
+                format!("{}.{}", route.hostname, origin_name),
+                format!("{}.{}", route.hostname, internal_service_zone(&origin_name)),
+            ] {
+                let record = RecordBuilder::default()
+                    .rr_type(ConfigRecordType::A)
+                    .name(name)
+                    .value(address.to_string())
+                    .ttl(Duration::from_secs(1))
+                    .build()?;
+                let mut record: Record = match (&record).try_into() {
+                    Ok(record) => record,
+                    Err(error) => {
+                        tracing::warn!(?error, "invalid DNS node name");
+                        continue;
+                    }
+                };
+                if let Some(records) = configured.get(&origin) {
+                    let name = LowerName::new(record.name());
+                    anyhow::ensure!(
+                        !records.contains_key(&RrKey::new(name.clone(), RecordType::CNAME)),
+                        "automatic DNS record {} conflicts with configured records in {origin}",
+                        record.name()
+                    );
+                    // Hickory's insert changes the set TTL without changing all
+                    // existing records, so normalize automatic values up front.
+                    if let Some(set) = records.get(&RrKey::new(name, RecordType::A)) {
+                        record.set_ttl(set.ttl());
+                    }
                 }
-            };
-            if let Some(records) = configured.get(&origin) {
-                let name = LowerName::new(record.name());
-                anyhow::ensure!(
-                    !records.contains_key(&RrKey::new(name.clone(), RecordType::CNAME)),
-                    "automatic DNS record {} conflicts with configured records in {origin}",
-                    record.name()
-                );
-                // Hickory's insert changes the set TTL without changing all
-                // existing records, so normalize automatic values up front.
-                if let Some(set) = records.get(&RrKey::new(name, RecordType::A)) {
-                    record.set_ttl(set.ttl());
-                }
+                // A route can be advertised by several local instances.
+                authority.upsert_mut(record, 0);
             }
-            // A route can be advertised by several local instances.
-            authority.upsert_mut(record, 0);
         }
         let mut has_soa = false;
         if let Some(records) = configured.get(&origin) {

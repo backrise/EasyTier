@@ -239,6 +239,15 @@ fn configure_runtime_core_host_adapters(
     {
         adapters.wrapped_transports = runtime_wrapped_transport_engines(&host_config);
     }
+    // The Internal Service registry is where a native host installs services
+    // (SSH, for example) before the instance starts; the core binds them on the
+    // node's own virtual address.
+    #[cfg(feature = "internal-service")]
+    {
+        adapters.internal_service_registry = Some(Arc::new(
+            easytier_core::gateway::internal_service::InternalServiceRegistry::new(),
+        ));
+    }
     adapters.protocol = Some(runtime_client_protocol_upgrader(global_ctx.clone()));
     adapters.external_listener_factory = Some(Arc::new(RuntimeExternalListenerFactory));
     adapters.server_protocol = Some(runtime_server_protocol_upgrader(global_ctx.clone()));

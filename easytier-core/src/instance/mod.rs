@@ -25,6 +25,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
+#[cfg(feature = "internal-service")]
+use std::time::Duration;
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -86,6 +88,8 @@ use crate::{
     socket::{tcp::VirtualTcpSocketFactory, udp::VirtualUdpSocketFactory},
 };
 
+#[cfg(feature = "internal-service")]
+use crate::gateway::internal_service::{InternalServiceHost, InternalServiceRegistry};
 use crate::gateway::proxy::cidr_table::{ProxyCidrSnapshot, ProxyCidrTable};
 #[cfg(feature = "proxy-packet")]
 use crate::gateway::proxy::icmp_host::IcmpProxyHost;
@@ -227,6 +231,11 @@ fn proxy_cidr_snapshot(config: &CoreInstanceRuntimeConfig) -> ProxyCidrSnapshot 
     ProxyCidrSnapshot::from_proxy_networks(&config.peer.runtime.core.routes.proxy_networks)
 }
 
+/// How long an Internal Service waits for a virtual TCP connection through
+/// the overlay data plane.
+#[cfg(feature = "internal-service")]
+const INTERNAL_SERVICE_CONNECT_TIMEOUT_SECS: u64 = 10;
+
 /// Host-owned resources that must be prepared for the complete Instance
 /// lifetime, such as a native packet interface.
 #[async_trait::async_trait]
@@ -327,6 +336,11 @@ where
     pub public_ipv6_provider: Option<Arc<dyn PublicIpv6ProviderPlatform>>,
     #[cfg(feature = "vpn-portal")]
     pub vpn_portal: Option<Arc<dyn PortalHost>>,
+    /// Optional Internal Service registry. Services are bound on the node's
+    /// own virtual address by [`crate::gateway::internal_service`]; the Host
+    /// supplies the implementations (SSH, for example).
+    #[cfg(feature = "internal-service")]
+    pub internal_service_registry: Option<Arc<InternalServiceRegistry<H>>>,
 }
 
 impl<H> CoreHostAdapters<H>
@@ -385,6 +399,8 @@ where
             public_ipv6_provider: None,
             #[cfg(feature = "vpn-portal")]
             vpn_portal: None,
+            #[cfg(feature = "internal-service")]
+            internal_service_registry: None,
         }
     }
 }
@@ -434,6 +450,8 @@ where
     socks5_adapter: Arc<Socks5GatewayAdapter<H>>,
     #[cfg(feature = "proxy-smoltcp-stack")]
     port_forward_adapter: Arc<PortForwardAdapter<H>>,
+    #[cfg(feature = "internal-service")]
+    internal_service: Option<Arc<InternalServiceHost<H>>>,
     proxy_cidr_table: Arc<ProxyCidrTable>,
     #[cfg(feature = "proxy-packet")]
     packet_proxy: Arc<CoreProxyModule<H>>,
@@ -599,6 +617,8 @@ where
             public_ipv6_provider,
             #[cfg(feature = "vpn-portal")]
             vpn_portal,
+            #[cfg(feature = "internal-service")]
+            internal_service_registry,
         } = adapters;
         let host_listener_registrations = if connectivity_mode == CoreConnectivityMode::OutboundOnly
         {
@@ -863,6 +883,14 @@ where
             runtime_config.clone(),
             proxy_cidr_monitor_available,
         ));
+        #[cfg(feature = "internal-service")]
+        let internal_service = internal_service_registry.map(|registry| {
+            InternalServiceHost::new(
+                data_plane_runtime.clone(),
+                registry,
+                Duration::from_secs(INTERNAL_SERVICE_CONNECT_TIMEOUT_SECS),
+            )
+        });
 
         Ok(Arc::new(Self {
             instance_name,
@@ -893,6 +921,8 @@ where
             socks5_adapter,
             #[cfg(feature = "proxy-smoltcp-stack")]
             port_forward_adapter,
+            #[cfg(feature = "internal-service")]
+            internal_service,
             proxy_cidr_table,
             #[cfg(feature = "proxy-packet")]
             packet_proxy,

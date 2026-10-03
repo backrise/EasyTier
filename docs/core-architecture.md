@@ -640,6 +640,9 @@ configuration, management, packet-plane, or test-support interfaces.
     compatibility Hosts may preserve them as runtime no-ops, but never change
     wire protocol, advertise them, or silently fall back to an unsafe mode.
 
+For the reusable Internal Service extension point and the procedure for adding
+new virtual services, see [`internal-service.md`](internal-service.md).
+
 ## Validation
 
 Changes to these boundaries should run, at minimum:

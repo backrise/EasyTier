@@ -9,6 +9,8 @@ pub mod factory;
 pub mod host;
 mod runtime_executor;
 pub(crate) mod runtime_host;
+#[cfg(feature = "sshd")]
+pub mod ssh;
 #[cfg(test)]
 pub(crate) mod test_instance;
 #[cfg(feature = "upnp")]

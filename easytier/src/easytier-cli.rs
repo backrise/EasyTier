@@ -260,6 +260,13 @@ enum ConnectorSubCommand {
         #[arg(help = "connector url, e.g., tcp://1.2.3.4:11010")]
         url: String,
     },
+    /// Replace one connector with another without restarting the node
+    Update {
+        #[arg(help = "connector url to replace")]
+        old: String,
+        #[arg(help = "replacement connector url")]
+        new: String,
+    },
     /// List connectors
     List,
 }
@@ -2067,6 +2074,46 @@ impl<'a> CommandHandler<'a> {
         self.apply_to_instances(|handler| {
             let url = url.clone();
             Box::pin(async move { handler.apply_connector_modify(&url, action).await })
+        })
+        .await
+    }
+
+    /// Replaces one endpoint with another in a single patch.
+    ///
+    /// Both halves travel in one request so a client never observes the peer
+    /// with no endpoint at all, and the core applies the pair in order without
+    /// touching any other endpoint or restarting the node.
+    async fn apply_connector_replace(&self, old: &str, new: &str) -> Result<(), Error> {
+        let old = url::Url::parse(old).map_err(|e| anyhow::anyhow!("invalid url ({old}): {e}"))?;
+        let new = Self::connector_validate_url(new)?;
+        let client = self.get_config_client().await?;
+        let request = PatchConfigRequest {
+            instance: Some(self.instance_selector.clone()),
+            patch: Some(InstanceConfigPatch {
+                connectors: vec![
+                    UrlPatch {
+                        action: ConfigPatchAction::Remove.into(),
+                        url: Some(old.into()),
+                    },
+                    UrlPatch {
+                        action: ConfigPatchAction::Add.into(),
+                        url: Some(new.into()),
+                    },
+                ],
+                ..Default::default()
+            }),
+        };
+        let _response = client
+            .patch_config(BaseController::default(), request)
+            .await?;
+        Ok(())
+    }
+
+    async fn handle_connector_replace(&self, old: &str, new: &str) -> Result<(), Error> {
+        let (old, new) = (old.to_string(), new.to_string());
+        self.apply_to_instances(|handler| {
+            let (old, new) = (old.clone(), new.clone());
+            Box::pin(async move { handler.apply_connector_replace(&old, &new).await })
         })
         .await
     }
@@ -4037,6 +4084,10 @@ async fn main() -> Result<(), Error> {
                     .handle_connector_modify(&url, ConfigPatchAction::Remove)
                     .await?;
                 println!("connector remove applied to selected instance(s): {url}");
+            }
+            Some(ConnectorSubCommand::Update { old, new }) => {
+                handler.handle_connector_replace(&old, &new).await?;
+                println!("connector update applied to selected instance(s): {old} -> {new}");
             }
             Some(ConnectorSubCommand::List) | None => {
                 handler.handle_connector_list(&conn_args.peers).await?;

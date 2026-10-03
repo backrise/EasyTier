@@ -9,10 +9,11 @@
 use super::{
     MAGIC_DNS_INSTANCE_SOCKET_ADDR,
     config::{GeneralConfigBuilder, RunConfigBuilder},
+    internal_service_zone,
     records::{build_authorities, default_soa},
     server::Server,
     system_config::{OSConfig, SystemConfig},
-    zone,
+    zone, zone_set,
 };
 use crate::{
     common::{
@@ -157,8 +158,14 @@ impl MagicDnsServerInstanceData {
         let mut origins: BTreeSet<_> = snapshot.zones.keys().map(ToString::to_string).collect();
         origins.extend(snapshot.configured_origins().map(ToString::to_string));
         origins.remove(&default);
-        let mut domains = vec![default.clone()];
-        domains.extend(origins);
+        let mut base_domains = vec![default.clone()];
+        base_domains.extend(origins);
+        let mut domains = Vec::with_capacity(base_domains.len() * 2);
+        for base in base_domains {
+            let internal = internal_service_zone(&base);
+            domains.push(base);
+            domains.push(internal);
+        }
         domains
     }
 
@@ -244,7 +251,7 @@ impl MagicDnsServerInstanceData {
             let system_dns_domains = self.system_dns_domains.clone();
             let cfg = OSConfig {
                 nameservers: vec![self.fake_ip.to_string()],
-                search_domains: vec![domains[0].clone()],
+                search_domains: zone_set(&domains[0]),
                 match_domains: domains.clone(),
             };
             let (guard, result) = tokio::task::spawn_blocking(move || {
@@ -407,13 +414,19 @@ impl MagicDnsServerRpc for MagicDnsServerInstanceData {
             }
             let mut dns_records = DnsRecordList::default();
             for route in routes {
-                dns_records.records.push(DnsRecord {
-                    record: Some(dns_record::Record::A(DnsRecordA {
-                        name: format!("{}.{}", route.hostname, zone),
-                        value: route.ipv4_addr.map(Into::into),
-                        ttl: 1,
-                    })),
-                });
+                let internal_zone = internal_service_zone(&zone.to_string());
+                for owner in [
+                    format!("{}.{}", route.hostname, zone),
+                    format!("{}.{}", route.hostname, internal_zone),
+                ] {
+                    dns_records.records.push(DnsRecord {
+                        record: Some(dns_record::Record::A(DnsRecordA {
+                            name: owner,
+                            value: route.ipv4_addr.map(Into::into),
+                            ttl: 1,
+                        })),
+                    });
+                }
             }
             ret.insert(zone.to_string(), dns_records);
         }
@@ -1979,7 +1992,10 @@ mod tests {
                     assert_eq!(system.writes.load(Ordering::SeqCst), 0);
                     server.enable_system_dns().await;
                     assert_eq!(system.writes.load(Ordering::SeqCst), 1);
-                    assert_eq!(*system.domains.lock().unwrap(), ["et.net."]);
+                    assert_eq!(
+                        *system.domains.lock().unwrap(),
+                        ["et.net.", "internal.et.net."]
+                    );
 
                     // A connection accepted before registration has no service;
                     // the normal client handshake fails and a later retry reconnects.
@@ -2290,8 +2306,13 @@ mod tests {
         assert_eq!(
             *calls.lock().unwrap(),
             vec![(
-                vec!["et.net.".to_owned()],
-                vec!["et.net.".to_owned(), "aaa.test.".to_owned()]
+                vec!["et.net.".to_owned(), "internal.et.net.".to_owned()],
+                vec![
+                    "et.net.".to_owned(),
+                    "internal.et.net.".to_owned(),
+                    "aaa.test.".to_owned(),
+                    "internal.aaa.test.".to_owned(),
+                ]
             )]
         );
     }
@@ -2613,7 +2634,10 @@ mod tests {
                 .await
                 .contains(&"shared.test.".parse().unwrap())
         );
-        assert_eq!(calls.lock().unwrap().last().unwrap().1, ["et.net."]);
+        assert_eq!(
+            calls.lock().unwrap().last().unwrap().1,
+            ["et.net.", "internal.et.net."]
+        );
     }
 
     #[tokio::test]
@@ -3084,7 +3108,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             calls.lock().unwrap().last().unwrap().1,
-            vec!["et.net.", "new.test.", "second.test."]
+            vec![
+                "et.net.",
+                "internal.et.net.",
+                "new.test.",
+                "internal.new.test.",
+                "second.test.",
+                "internal.second.test."
+            ]
         );
         data.system_config = Some(Arc::new(FailingSystemConfig));
         dns.zone.as_mut().unwrap().items[0].origin = "rejected.test".to_owned();
@@ -3125,7 +3156,10 @@ mod tests {
         );
         data.system_config = Some(Arc::new(SystemConfigSpy(calls.clone())));
         data.init_zones().await.unwrap();
-        assert_eq!(calls.lock().unwrap().last().unwrap().1, vec!["et.net."]);
+        assert_eq!(
+            calls.lock().unwrap().last().unwrap().1,
+            vec!["et.net.", "internal.et.net."]
+        );
         assert!(data.system_dns_guards.lock().unwrap().is_empty());
         for origin in ["new.test.", "rejected.test."] {
             assert!(
