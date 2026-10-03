@@ -158,6 +158,10 @@ where
             self.socks5_adapter.start().await?;
             self.port_forward_adapter.start().await?;
         }
+        #[cfg(feature = "internal-service")]
+        if let Some(internal_service) = &self.internal_service {
+            internal_service.start().await?;
+        }
         Ok(())
     }
 
@@ -185,6 +189,10 @@ where
         }
         #[cfg(feature = "proxy-smoltcp-stack")]
         self.port_forward_adapter.stop().await;
+        #[cfg(feature = "internal-service")]
+        if let Some(internal_service) = &self.internal_service {
+            internal_service.stop().await;
+        }
         #[cfg(feature = "proxy-smoltcp-stack")]
         self.socks5_adapter.stop().await;
         #[cfg(feature = "proxy-smoltcp-stack")]

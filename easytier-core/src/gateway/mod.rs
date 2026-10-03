@@ -5,6 +5,8 @@
 #[cfg(feature = "proxy-smoltcp-stack")]
 mod dataplane;
 pub mod dhcp;
+#[cfg(feature = "internal-service")]
+pub mod internal_service;
 pub mod magic_dns;
 #[cfg(feature = "proxy-smoltcp-stack")]
 mod port_forward;
@@ -26,6 +28,8 @@ pub use dataplane::{
     DataPlaneOperationResult, DataPlaneResourceId, DataPlaneSession, DataPlaneSessionLimits,
     DataPlaneTcpListener, DataPlaneTcpStream, DataPlaneUdpSocket,
 };
+#[cfg(feature = "internal-service")]
+pub use internal_service::{InternalService, InternalServiceHost, InternalServiceRegistry};
 #[cfg(feature = "proxy-smoltcp-stack")]
 pub(crate) use port_forward::PortForwardAdapter;
 #[cfg(feature = "proxy-smoltcp-stack")]

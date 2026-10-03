@@ -65,6 +65,18 @@ pub fn init_console() -> anyhow::Result<()> {
     ))
 }
 
+/// Installs a console logger that logs every target at `level`.
+///
+/// [`init_console`] falls back to `RUST_LOG` and a small set of default
+/// targets; a standalone daemon that owns its whole process wants one level for
+/// everything it does.
+pub fn init_console_at_level(level: LevelFilter) -> anyhow::Result<()> {
+    install(Logger::new(
+        TargetFilter::with_default(level),
+        FileSink::disabled(),
+    ))
+}
+
 pub fn set_file_level(level: &str) -> anyhow::Result<()> {
     let level = parse_level(level).context("invalid file log level")?;
     LOGGER

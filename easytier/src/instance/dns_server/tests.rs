@@ -147,6 +147,9 @@ async fn test_magic_dns_server_instance() {
 
     check_dns_record(&fake_ip, "test1.et.net", "8.8.8.8").await;
     check_dns_record(&fake_ip, "中文.et.net", "8.8.8.8").await;
+    // Internal Service namespace resolves the same node address.
+    check_dns_record(&fake_ip, "test1.internal.et.net", "8.8.8.8").await;
+    check_dns_record(&fake_ip, "中文.internal.et.net", "8.8.8.8").await;
 }
 
 #[tokio::test]

@@ -9,8 +9,10 @@
 use super::{
     MAGIC_DNS_INSTANCE_SOCKET_ADDR,
     config::{GeneralConfigBuilder, RunConfigBuilder},
+    internal_service_zone,
     server::Server,
     system_config::{OSConfig, SystemConfig},
+    zone_set,
 };
 use crate::{
     common::{
@@ -74,20 +76,27 @@ impl MagicDnsServerInstanceData {
                 continue;
             };
 
-            let record = RecordBuilder::default()
-                .rr_type(RecordType::A)
-                .name(format!("{}.{}", route.hostname, zone))
-                .value(ipv4_addr.to_string())
-                .ttl(Duration::from_secs(1))
-                .build()?;
+            // A node answers both for its plain name and for its Internal
+            // Service namespace; both resolve to the same virtual address.
+            for name in [
+                format!("{}.{}", route.hostname, zone),
+                format!("{}.{}", route.hostname, internal_service_zone(zone)),
+            ] {
+                let record = RecordBuilder::default()
+                    .rr_type(RecordType::A)
+                    .name(name)
+                    .value(ipv4_addr.to_string())
+                    .ttl(Duration::from_secs(1))
+                    .build()?;
 
-            // check record name valid for dns
-            if let Err(e) = record.name() {
-                tracing::error!("Invalid subdomain label: {}", e);
-                continue;
+                // check record name valid for dns
+                if let Err(e) = record.name() {
+                    tracing::error!("Invalid subdomain label: {}", e);
+                    continue;
+                }
+
+                records.push(record);
             }
-
-            records.push(record);
         }
 
         let soa_record = RecordBuilder::default()
@@ -100,6 +109,9 @@ impl MagicDnsServerInstanceData {
             .ttl(Duration::from_secs(60))
             .build()?;
         records.push(soa_record);
+        // The base-zone authority answers every name in its subtree, so the
+        // Internal Service names above need neither a delegation nor a second
+        // SOA.
 
         let authority = build_authority(zone, &records)?;
 
@@ -140,10 +152,11 @@ impl MagicDnsServerInstanceData {
 
     fn do_system_config(&self, zone: &str) -> Result<(), anyhow::Error> {
         if let Some(c) = &self.system_config {
+            let zones = zone_set(zone);
             c.set_dns(&OSConfig {
                 nameservers: vec![self.fake_ip.to_string()],
-                search_domains: vec![zone.to_string()],
-                match_domains: vec![zone.to_string()],
+                search_domains: zones.clone(),
+                match_domains: zones,
             })?;
         }
         Ok(())
@@ -211,14 +224,20 @@ impl MagicDnsServerRpc for MagicDnsServerInstanceData {
         let mut ret = BTreeMap::new();
         for (zone, routes) in self.route_store.snapshot().zones {
             let mut dns_records = DnsRecordList::default();
+            let internal_zone = internal_service_zone(&zone);
             for route in routes {
-                dns_records.records.push(DnsRecord {
-                    record: Some(dns_record::Record::A(DnsRecordA {
-                        name: format!("{}.{}", route.hostname, zone),
-                        value: route.ipv4_addr.map(Into::into),
-                        ttl: 1,
-                    })),
-                });
+                for owner in [
+                    format!("{}.{}", route.hostname, zone),
+                    format!("{}.{}", route.hostname, internal_zone),
+                ] {
+                    dns_records.records.push(DnsRecord {
+                        record: Some(dns_record::Record::A(DnsRecordA {
+                            name: owner,
+                            value: route.ipv4_addr.map(Into::into),
+                            ttl: 1,
+                        })),
+                    });
+                }
             }
             ret.insert(zone, dns_records);
         }

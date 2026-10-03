@@ -3255,6 +3255,128 @@ virtual_ip = "10.82.0.2/24"
         assert!(instance.running_listeners().is_empty());
     }
 
+    /// Configured connector URLs, order-independent.
+    #[cfg(feature = "management")]
+    fn connector_urls(instance: &Arc<CoreInstance<TestHost>>) -> Vec<String> {
+        let mut urls = instance
+            .list_connectors()
+            .into_iter()
+            .map(|connector| connector.url.to_string())
+            .collect::<Vec<_>>();
+        urls.sort();
+        urls
+    }
+
+    #[cfg(feature = "management")]
+    fn urls(urls: &[&Url]) -> Vec<String> {
+        let mut urls = urls.iter().map(|url| url.to_string()).collect::<Vec<_>>();
+        urls.sort();
+        urls
+    }
+
+    /// The CLI's `connector update` is a remove/add pair in one patch: the
+    /// replaced endpoint is gone, the replacement is present, and no other
+    /// endpoint is touched.
+    #[cfg(feature = "management")]
+    #[tokio::test]
+    async fn connector_replace_swaps_one_endpoint_without_touching_the_rest() {
+        use easytier_proto::api::config::{ConfigPatchAction, InstanceConfigPatch, UrlPatch};
+
+        let keep: Url = "tcp://127.0.0.1:21001".parse().unwrap();
+        let old: Url = "tcp://127.0.0.1:21002".parse().unwrap();
+        let new: Url = "udp://127.0.0.1:21003".parse().unwrap();
+
+        // `apply_config_patch` persists through the shared TOML config, so the
+        // instance must be built from one.
+        let toml_config =
+            crate::config::toml::TomlConfig::new_from_str("instance_name = \"connector-replace\"")
+                .unwrap();
+        toml_config.set_peers(vec![
+            crate::config::toml::PeerConfig {
+                uri: keep.clone(),
+                peer_public_key: None,
+            },
+            crate::config::toml::PeerConfig {
+                uri: old.clone(),
+                peer_public_key: None,
+            },
+        ]);
+        let (packet_sink, _packet_receiver) = tokio::sync::mpsc::channel(16);
+        let instance =
+            CoreInstance::from_toml(toml_config, adapters(None, Arc::new(packet_sink))).unwrap();
+        instance.start().await.unwrap();
+
+        // Initial endpoints are connected concurrently, so only the set is
+        // stable, not the order.
+        assert_eq!(connector_urls(&instance), urls(&[&keep, &old]));
+
+        crate::management::apply_config_patch(
+            &instance,
+            InstanceConfigPatch {
+                connectors: vec![
+                    UrlPatch {
+                        action: ConfigPatchAction::Remove as i32,
+                        url: Some(old.clone().into()),
+                    },
+                    UrlPatch {
+                        action: ConfigPatchAction::Add as i32,
+                        url: Some(new.clone().into()),
+                    },
+                ],
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(connector_urls(&instance), urls(&[&keep, &new]));
+        // A patch must never need a restart to take effect.
+        assert_eq!(instance.state(), CoreInstanceState::Running);
+
+        instance.stop().await;
+    }
+
+    /// Removing an endpoint that is not configured is an error, not a silent
+    /// no-op: the caller asked for a replacement that cannot have happened.
+    #[cfg(feature = "management")]
+    #[tokio::test]
+    async fn connector_remove_of_an_unknown_endpoint_is_rejected() {
+        use easytier_proto::api::config::{ConfigPatchAction, InstanceConfigPatch, UrlPatch};
+
+        let toml_config = crate::config::toml::TomlConfig::new_from_str(
+            "instance_name = \"connector-replace-missing\"",
+        )
+        .unwrap();
+        toml_config.set_peers(vec![crate::config::toml::PeerConfig {
+            uri: "tcp://127.0.0.1:21001".parse().unwrap(),
+            peer_public_key: None,
+        }]);
+        let (packet_sink, _packet_receiver) = tokio::sync::mpsc::channel(16);
+        let instance =
+            CoreInstance::from_toml(toml_config, adapters(None, Arc::new(packet_sink))).unwrap();
+        instance.start().await.unwrap();
+
+        let error = crate::management::apply_config_patch(
+            &instance,
+            InstanceConfigPatch {
+                connectors: vec![UrlPatch {
+                    action: ConfigPatchAction::Remove as i32,
+                    url: Some("tcp://127.0.0.1:21999".parse::<Url>().unwrap().into()),
+                }],
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("connector not found"));
+        assert_eq!(instance.list_connectors().len(), 1);
+
+        instance.stop().await;
+    }
+
     #[tokio::test]
     async fn inbound_only_rejects_initial_peers() {
         let mut config = test_config("inbound-only-peer");
